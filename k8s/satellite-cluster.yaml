@@ -1,0 +1,181 @@
+# Kubernetes 部署：卫星服务器集群 + 协调器
+#
+# 部署：kubectl apply -f k8s/satellite-cluster.yaml
+# 扩缩容：kubectl scale statefulset satellite --replicas=1584
+#
+# 架构：
+#   - StatefulSet satellite（每星一 Pod，ordinal=轨道槽位）
+#   - Headless Service（每 Pod 独立 DNS：satellite-N.sat-svc.leo-sim.svc.cluster.local）
+#   - ConfigMap（星座参数，只读挂载）
+#   - Coordinator Deployment（单 Pod，时间步进+指标聚合）
+
+---
+# ===== Namespace =====
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: leo-sim
+
+---
+# ===== ConfigMap：星座参数（所有卫星共享）=====
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: constellation-config
+  namespace: leo-sim
+data:
+  satellite.toml: |
+    [constellation]
+    T = 66
+    P = 6
+    F = 2
+    alt_km = 550.0
+    inc_deg = 53.0
+
+    [network]
+    topology = "grid_plus"
+    coordinator_host = "coordinator"
+    coordinator_port = 9999
+
+    [simulation]
+    step_s = 60.0
+    total_s = 5740.0
+
+---
+# ===== Headless Service：每卫星独立 DNS =====
+# satellite-0.sat-svc.leo-sim.svc.cluster.local → satellite-0 的 IP
+apiVersion: v1
+kind: Service
+metadata:
+  name: sat-svc
+  namespace: leo-sim
+spec:
+  clusterIP: None          # Headless：每 Pod 独立 A 记录
+  selector:
+    app: satellite
+  ports:
+    - port: 9999
+      name: server
+
+---
+# ===== StatefulSet：卫星服务器（每星一 Pod）=====
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: satellite
+  namespace: leo-sim
+spec:
+  serviceName: sat-svc
+  replicas: 66              # 卫星数（Iridium 规模；扩到 1584 = Starlink 主壳）
+  podManagementPolicy: Parallel    # 并行启动（几千 Pod 必须用这个）
+  selector:
+    matchLabels:
+      app: satellite
+  template:
+    metadata:
+      labels:
+        app: satellite
+    spec:
+      containers:
+        - name: satellite
+          image: satellite-server:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 9999
+              name: server
+          env:
+            # sat_id 从 hostname 自动提取（StatefulSet ordinal + 1）
+            # 无需显式设 SAT_ID（server.jl 从 satellite-N 提取）
+            - name: CONSTELLATION_T
+              value: "66"
+            - name: CONSTELLATION_P
+              value: "6"
+            - name: CONSTELLATION_F
+              value: "2"
+            - name: ALT_KM
+              value: "550.0"
+            - name: INC_DEG
+              value: "53.0"
+            - name: COORDINATOR_HOST
+              value: "coordinator"
+            - name: COORDINATOR_PORT
+              value: "9999"
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "300Mi"
+            limits:
+              cpu: "500m"
+              memory: "500Mi"
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: constellation-config
+
+---
+# ===== Coordinator Service（ClusterIP，给卫星寻址）=====
+apiVersion: v1
+kind: Service
+metadata:
+  name: coordinator
+  namespace: leo-sim
+spec:
+  selector:
+    app: coordinator
+  ports:
+    - port: 9999
+      name: control
+    - port: 9090
+      name: metrics      # Prometheus 指标端口
+
+---
+# ===== Coordinator Deployment（单 Pod）=====
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coordinator
+  namespace: leo-sim
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: coordinator
+  template:
+    metadata:
+      labels:
+        app: coordinator
+    spec:
+      containers:
+        - name: coordinator
+          # 复用 satellite-server 镜像（同一 SatelliteServer 包），覆盖入口为 coordinator.jl
+          image: satellite-server:latest
+          imagePullPolicy: IfNotPresent
+          command: ["julia", "--project=/app", "/app/bin/coordinator.jl"]
+          ports:
+            - containerPort: 9999
+              name: control
+            - containerPort: 9090
+              name: metrics
+          env:
+            - name: CONSTELLATION_T
+              value: "66"
+            - name: CONSTELLATION_P
+              value: "6"
+            - name: COORDINATOR_PORT
+              value: "9999"
+            # 探索点 6 决策：默认 :topo（按拓扑邻居下发，带宽省 12.5×）
+            - name: NEIGHBOR_MODE
+              value: "topo"
+            - name: TOPOLOGY
+              value: "grid_plus"
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "2"
+              memory: "4Gi"

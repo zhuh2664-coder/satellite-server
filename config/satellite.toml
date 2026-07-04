@@ -1,0 +1,18 @@
+# 卫星服务器默认配置（K8s 部署时由 ConfigMap 覆盖）
+# 环境变量优先于此文件。
+
+[constellation]
+T = 66          # 卫星总数（Iridium 规模）
+P = 6           # 轨道面数
+F = 2           # 相位因子
+alt_km = 550.0  # 轨道高度
+inc_deg = 53.0  # 轨道倾角
+
+[network]
+topology = "grid_plus"
+coordinator_host = "coordinator"
+coordinator_port = 9999
+
+[simulation]
+step_s = 60.0   # 步长（秒）
+total_s = 5740.0 # 总时长（~一个轨道周期）
