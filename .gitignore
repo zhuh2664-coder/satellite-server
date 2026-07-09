@@ -1,0 +1,33 @@
+# Julia
+Manifest.toml
+*.jls
+*.jld2
+
+# System
+.DS_Store
+__pycache__/
+*.pyc
+
+# Build artifacts
+*.aux *.bbl *.blg *.log *.out *.pdf
+build/
+
+# IDE
+.vscode/
+.cursor/
+.claude/
+.codex/
+AGENTS.md
+CLAUDE.md
+
+# Experiment outputs
+outputs/
+data/
+*.csv
+
+# Docker build cache
+docker/*.tar
+
+# Research notes / documents (not source code)
+调研*.md
+*.research.md
